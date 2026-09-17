@@ -8,7 +8,7 @@ import altair as alt
 # -------------------------------------------------------------------
 # 🔧 CONFIG – EDIT THESE PATHS / FILENAMES TO MATCH YOUR CSV EXPORTS
 # -------------------------------------------------------------------
-DATA_DIR = pathlib.Path("C:/Users/Vaishnavi/OneDrive/Desktop/what-if_Dashboard")
+DATA_DIR = pathlib.Path(__file__).parent
 
 # Inventory policy per city
 INVENTORY_CSV = DATA_DIR / "city_newsvendor_policy.csv"
@@ -16,20 +16,8 @@ INVENTORY_CSV = DATA_DIR / "city_newsvendor_policy.csv"
 # Cluster forecast accuracy
 FORECAST_CLUSTER_CSV = DATA_DIR / "cluster_wise_forecast_accuracy.csv"
 
-# Causal model KPIs
-CAUSAL_KPI_CSV = DATA_DIR / "causal_did_kpis.csv"
-
-# Forecast confidence intervals
-FORECAST_CI_CSV = DATA_DIR / "city_daily_bayes_forecast_ci.csv"
-
-# Daily forecast baseline
-FORECAST_DAILY_CSV = DATA_DIR / "city_daily_forecasts_test_window.csv"
-
 # Inventory tradeoff curve
 TRADEOFF_CSV = DATA_DIR / "inventory_tradeoff_curve.csv"
-
-# Store clusters
-STORE_CLUSTERS_CSV = DATA_DIR / "store_clusters.csv"
 
 # -------------------------------------------------------------------
 # 🔁 LOADERS
@@ -83,13 +71,12 @@ def compute_adjusted_demand(
     demand_segment: 'High', 'Medium', 'Low'
     """
 
-    # promo lift by segment (from your results)
     segment_lifts = {
-        "High": 0.19,     # 19% lift on average
-        "Medium": 0.40,   # 40% lift
-        "Low": 0.40,
+    "High": 0.148,
+    "Medium": 0.297,
+    "Low": 0.217,  # not significantly different from High; using population estimate
     }
-    base_lift = segment_lifts.get(demand_segment, 0.29)
+    base_lift = segment_lifts.get(demand_segment, 0.217)
 
     # promo slider: 0 → no promo (0 lift), 1 → base_lift, 2 → ~2x base_lift
     promo_mult = 1 + base_lift * promo_intensity
@@ -145,14 +132,23 @@ def main():
         page_title="Retail Demand Scenario Simulator",
         layout="wide",
     )
-
-    st.title("Tab 2 — Scenario Simulator")
-    st.write(
-        "Interactive **what-if** tool built on the causal, forecasting, and inventory "
-        "models from our capstone. Use the controls to test promotions, weather, "
-        "and holiday scenarios. Results are illustrative and derived from the "
-        "effect sizes reported in the analysis."
+    st.markdown(
+    """
+    <style>
+    h1 { margin-bottom: -0.5rem; }
+    </style>
+    """,
+    unsafe_allow_html=True,
     )
+
+    st.title("Demand & Inventory Scenario Simulator")
+    st.write(
+    "Interactive **what-if** tool built on the causal, forecasting, and inventory "
+    "models from our capstone. The promotion effect (21.7% lift, 95% CI 19.8-23.5%) is "
+    "a Difference-in-Differences estimate controlling for city and day-of-week effects "
+    "(p < 0.001). Weather and holiday effects are illustrative estimates for directional "
+    "intuition only."
+   )
 
     inv = load_inventory()
     cluster_err = load_forecast_clusters()
@@ -169,14 +165,19 @@ def main():
     # ------------------------------------------------------------------
     st.sidebar.header("Scenario Controls")
 
-    city_ids = sorted(inv["city_id"].unique())
-    city_id = st.sidebar.selectbox("Region (City ID)", city_ids)
+    city_ids = sorted(inv["city_id"].unique().astype(int))
+    city_id = st.sidebar.selectbox(
+                                    "Region",
+                                    city_ids,
+                                    format_func=lambda x: f"Region {x}"
+                                )
 
     demand_segment = st.sidebar.selectbox(
         "Demand segment",
         ["High", "Medium", "Low"],
         help="Matches the store clusters from the analysis.",
     )
+    st.sidebar.caption("Promo lift varies by segment: High 14.8%, Medium 29.7%, Low 21.7% (Low not statistically distinguishable from High; population estimate used).")
 
     promo_intensity = st.sidebar.slider(
         "Promotion intensity",
@@ -184,17 +185,17 @@ def main():
         max_value=2.0,
         value=1.0,
         step=0.1,
-        help="0 = no promo, 1 = typical, 2 = heavy multi-channel campaign.",
     )
+    st.sidebar.caption("0 = no promo · 1 = typical promo · 2 = heavy multi-channel campaign")
 
     weather_severity = st.sidebar.slider(
-        "Weather severity",
-        min_value=-2.0,
-        max_value=2.0,
-        value=0.0,
-        step=0.1,
-        help="-2 = very unfavorable (cold / severe rain), 0 = average, 2 = very favorable warm + rain.",
-    )
+          "Weather severity",
+           min_value=-2.0,
+           max_value=2.0,
+           value=0.0,
+           step=0.1,
+        )
+    st.sidebar.caption("−2 = unfavorable (cold/severe rain) · 0 = average · +2 = favorable (warm + rain)")
 
     holiday_week = st.sidebar.checkbox(
         "Holiday week", value=False, help="Tick to simulate a week with major holidays."
@@ -263,15 +264,14 @@ def main():
         delta_units = adjusted_weekly - baseline_weekly
         delta_pct = (delta_units / baseline_weekly * 100) if baseline_weekly > 0 else 0
 
-        kcol1, kcol2, kcol3 = st.columns(3)
-        kcol1.metric("Baseline weekly demand", f"{baseline_weekly:,.0f} units")
-        kcol2.metric("Scenario weekly demand", f"{adjusted_weekly:,.0f} units", f"{delta_pct:+.1f}%")
-        kcol3.metric("Δ units per week", f"{delta_units:,.0f}")
+        kcol1, kcol2 = st.columns(2)
+        kcol1.metric("Baseline demand", f"{baseline_weekly/1000:.0f}K")
+        kcol2.metric("Scenario demand", f"{adjusted_weekly/1000:.0f}K", f"{delta_units/1000:+.0f}K ({delta_pct:+.0f}%)")
 
     # === RIGHT: Inventory trade-off + (s,S) table ===
     with col2:
-        st.subheader("Inventory Trade-Off (Newevendor)")
-
+        st.subheader("Inventory Trade-Off Analysis")
+        st.caption("How much to order to balance the cost of having too much stock vs. too little.")
         df_tradeoff = build_inventory_tradeoff_curve(
             demand=adjusted_weekly, q_star=q_star
         )
@@ -288,8 +288,8 @@ def main():
     x=alt.X("Order Qty:Q"),
     y=alt.Y(
         "Cost:Q",
-        scale=alt.Scale(nice=True, padding=20),   # ◀── ADDED
-        title="Cost"
+        scale=alt.Scale(domainMin=0, nice=True),
+        title="Cost ($)"
     ),
     color="Cost type:N",
 )
@@ -304,24 +304,28 @@ def main():
             "and under-stocking (lost sales)."
         )
 
-        st.subheader("(s, S) Policy Recommendation")
-
-        scale = adjusted_weekly / baseline_weekly if baseline_weekly > 0 else 1.0
-        rec_s = round(s_point * scale)
-        rec_S = round(S_point * scale)
-        rec_Q = round(q_star * scale)
-
-        policy_table = pd.DataFrame(
-            {
-                "Policy": ["Current", "Scenario-adjusted"],
-                "Reorder point s": [round(s_point), rec_s],
-                "Base stock S": [round(S_point), rec_S],
-                "Optimal order Q*": [round(q_star), rec_Q],
-                "Weekly demand": [round(baseline_weekly), round(adjusted_weekly)],
-            }
+    st.subheader("(s, S) Policy Recommendation")
+    st.caption(
+            "**Reorder point (s):** inventory level that triggers a new order.  \n"
+            "**Base stock (S):** target inventory level after restocking.   \n"
+            "**Optimal order (Q\*):** how many units to order each time.  \n"
         )
 
-        st.table(policy_table)
+    scale = adjusted_weekly / baseline_weekly if baseline_weekly > 0 else 1.0
+    rec_s = round(s_point * scale)
+    rec_S = round(S_point * scale)
+    rec_Q = round(q_star * scale)
+
+    policy_table = pd.DataFrame(
+      {
+        "Policy": ["Current", "Scenario-adjusted"],
+        "Reorder point s": [f"{round(s_point):,}", f"{rec_s:,}"],
+        "Base stock S": [f"{round(S_point):,}", f"{rec_S:,}"],
+        "Optimal order Q*": [f"{round(q_star):,}", f"{rec_Q:,}"],
+        "Weekly demand": [f"{round(baseline_weekly):,}", f"{round(adjusted_weekly):,}"],
+       }
+    )
+    st.table(policy_table)
 
     # ------------------------------------------------------------------
     # OPTIONAL: Cluster-wise forecast error summary
@@ -329,6 +333,12 @@ def main():
     if cluster_err is not None and not cluster_err.empty:
         st.markdown("---")
         st.subheader("Forecast Accuracy by Demand Cluster")
+        st.caption(
+                   "How reliable our demand predictions are for each customer segment. "
+                   "Lower values (MAPE, RMSE) mean more accurate forecasts — this section is for "
+                   "technical reference and isn't required to use the scenario tool above."
+                   )
+        st.info("A MAPE under 10% is generally considered a strong forecast in retail demand planning.")
 
         # Try to standardise expected column names
         ren = {}
@@ -338,19 +348,20 @@ def main():
             ren["Cluster"] = "cluster_label"
         cluster_err = cluster_err.rename(columns=ren)
 
+        cluster_err["MAPE"] = cluster_err["MAPE"].apply(lambda x: f"{x:.1f}%")
+        cluster_err["RMSE"] = cluster_err["RMSE"].apply(lambda x: f"{x:,.0f} units")
         st.dataframe(cluster_err)
 
         st.caption(
-            "Cluster-level MAPE / RMSE diagnostics from Notebook 03. "
-            "These support the recommendation to use different models for high- vs low-demand segments."
+            "These diagnostics support using different forecasting models for high- vs. low-demand segments."
         )
 
     st.markdown("---")
-    st.caption(
-        "Scenario logic is derived from the causal and forecasting analyses "
-        "(promo ≈ 29% lift, weather and holidays as reported). "
-        "This dashboard is meant for **intuition and communication**, not precise budgeting."
-    )
+    st.info(
+       "Scenario logic is derived from the causal and forecasting analyses "
+       "(promo lift: 14.8-29.7% by segment, DiD-estimated with city/day-of-week controls). "
+       "This dashboard is meant for **intuition and communication**, not precise budgeting."
+       )
 
 
 if __name__ == "__main__":
